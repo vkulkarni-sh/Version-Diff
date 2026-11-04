@@ -20,6 +20,7 @@ import logging
 import re
 import uuid
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -44,6 +45,45 @@ _EMERALD = colors.HexColor("#059669")
 _SLATE = colors.HexColor("#334155")
 _MUTED = colors.HexColor("#64748b")
 
+
+# --------------------------------------------------------------------------- #
+# Product branding — version naming convention
+#   major 2-7  -> "Amelia"  (e.g. Core-7.3.6 -> "Amelia 7.3.6")
+#   major 1 or 8+ -> "OASYS" (OASYS rebrand restarted numbering at 1.x; uses
+#                             the version's oasys_label when present)
+# --------------------------------------------------------------------------- #
+def _product(label: str) -> str | None:
+    """Brand name for a version line from its major number, or None if unknown."""
+    m = re.search(r"\d+", label or "")
+    if not m:
+        return None
+    major = int(m.group(0))
+    if major == 1 or major >= 8:
+        return "OASYS"
+    if 2 <= major <= 7:
+        return "Amelia"
+    return None
+
+
+def _brand(v: dict) -> str:
+    """Human, brand-prefixed version name per the Amelia/OASYS convention.
+
+    'Core-7.3.6' -> 'Amelia 7.3.6'; a V1/V8 line -> its 'OASYS x.y.z' (the OASYS
+    marketing number from oasys_label, which differs from the Jira Core-1.x
+    number). Unknown majors fall back to the raw label.
+    """
+    label = (v.get("label") or "").strip()
+    product = _product(label)
+    if not product:
+        return label
+    if product == "OASYS":
+        oasys = (v.get("oasys_label") or "").strip()
+        if oasys:
+            return oasys if oasys.upper().startswith("OASYS") else f"OASYS {oasys}"
+    ver = re.sub(r"^[^0-9]*", "", label)  # strip 'Core-', leading 'V', etc.
+    return f"{product} {ver}".strip() if ver else label
+
+
 _RN_SYSTEM = (
     "You are a technical writer producing customer-facing release notes for the "
     "SoundHound OASYS platform. You are given every bug fix and enhancement "
@@ -57,6 +97,9 @@ _RN_SYSTEM = (
     "- Ground EVERYTHING in the provided tickets. Never invent tickets, numbers, "
     "or features.\n"
     "- Cite ticket keys in parentheses where relevant, e.g. (AM5-18731).\n"
+    "- Version naming: refer to 7.x (and earlier) releases as 'Amelia' "
+    "(e.g. 'Amelia 7.3.6') and 1.x or 8.x releases as 'OASYS' (e.g. 'OASYS 1.1.0'). "
+    "Never call a 7.x release OASYS, or a 1.x/8.x release Amelia.\n"
     "Return ONLY valid JSON, no markdown fences, exactly:\n"
     '{"summary": "3-6 sentence paragraph", "highlights": ["bullet", "bullet", ...]}'
 )
@@ -66,7 +109,7 @@ def _fallback_summary(d: dict) -> str:
     """Deterministic summary so the PDF ALWAYS states what changed, even when the
     AI call is unavailable or fails."""
     n = len(d["range_keys"])
-    vers = " through ".join([d["source"]["label"], d["destination"]["label"]]) if n > 1 else d["source"]["label"]
+    vers = " through ".join([_brand(d["source"]), _brand(d["destination"])]) if n > 1 else _brand(d["source"])
     return (
         f"This release rolls up {d['total_bugs']} bug fixes and "
         f"{d['total_enhancements']} enhancements delivered across {n} "
@@ -154,7 +197,7 @@ def _ticket_line(t: dict, styles: dict):
     return Paragraph(f"{link} &mdash; {summary}{status_txt}", styles["ticket"])
 
 
-def _draw_chrome(canvas, doc):
+def _draw_chrome(canvas, doc, product: str = "OASYS"):
     """Top rule + footer with page number on every page."""
     canvas.saveState()
     w, h = A4
@@ -163,9 +206,9 @@ def _draw_chrome(canvas, doc):
     canvas.line(20 * mm, h - 14 * mm, w - 20 * mm, h - 14 * mm)
     canvas.setFont("Helvetica", 8)
     canvas.setFillColor(_MUTED)
-    canvas.drawString(20 * mm, h - 12.5 * mm, "SoundHound AI · OASYS")
+    canvas.drawString(20 * mm, h - 12.5 * mm, f"SoundHound AI · {product}")
     canvas.drawRightString(w - 20 * mm, 12 * mm, f"Page {doc.page}")
-    canvas.drawString(20 * mm, 12 * mm, "OASYS Release Notes")
+    canvas.drawString(20 * mm, 12 * mm, f"{product} Release Notes")
     canvas.restoreState()
 
 
@@ -176,10 +219,12 @@ def build_pdf(d: dict, prose: dict, out_path: Path) -> None:
     styles = _styles()
     src, dst = d["source"], d["destination"]
     generated = datetime.now(timezone.utc).strftime("%d %b %Y %H:%M UTC")
+    # Brand the document by the destination (the release being documented).
+    product_name = _product(dst.get("label", "")) or "OASYS"
 
     story = [
-        Paragraph("OASYS Release Notes", styles["title"]),
-        Paragraph(f"{escape(src['label'])} &rarr; {escape(dst['label'])}", styles["subtitle"]),
+        Paragraph(f"{product_name} Release Notes", styles["title"]),
+        Paragraph(f"{escape(_brand(src))} &rarr; {escape(_brand(dst))}", styles["subtitle"]),
         Paragraph(
             f"Generated {generated} &nbsp;·&nbsp; {len(d['range_keys'])} version(s) &nbsp;·&nbsp; "
             f"{d['total_bugs']} bug fixes &nbsp;·&nbsp; {d['total_enhancements']} enhancements",
@@ -205,8 +250,7 @@ def build_pdf(d: dict, prose: dict, out_path: Path) -> None:
 
     for b in d["buckets"]:
         v = b["version"]
-        header = escape(v["label"]) + (f" &mdash; {escape(v['oasys_label'])}" if v.get("oasys_label") else "")
-        story.append(Paragraph(header, styles["vh"]))
+        story.append(Paragraph(escape(_brand(v)), styles["vh"]))
         meta_bits = []
         if v.get("section"):
             meta_bits.append(escape(v["section"]))
@@ -240,9 +284,10 @@ def build_pdf(d: dict, prose: dict, out_path: Path) -> None:
     doc = SimpleDocTemplate(
         str(out_path), pagesize=A4,
         leftMargin=20 * mm, rightMargin=20 * mm, topMargin=20 * mm, bottomMargin=18 * mm,
-        title="OASYS Release Notes", author="SoundHound AI · OASYS",
+        title=f"{product_name} Release Notes", author=f"SoundHound AI · {product_name}",
     )
-    doc.build(story, onFirstPage=_draw_chrome, onLaterPages=_draw_chrome)
+    chrome = partial(_draw_chrome, product=product_name)
+    doc.build(story, onFirstPage=chrome, onLaterPages=chrome)
 
 
 # --------------------------------------------------------------------------- #
@@ -259,7 +304,8 @@ def create(source_key: str, dest_key: str) -> dict:
     prose = _prose(d)
 
     # Naming convention: "<Source Version> - <Destination Version> - Release Notes"
-    filename = f"{_safe(d['source']['label'])} - {_safe(d['destination']['label'])} - Release Notes.pdf"
+    # Versions are brand-named (Amelia 7.x / OASYS 1.x) per the house convention.
+    filename = f"{_safe(_brand(d['source']))} - {_safe(_brand(d['destination']))} - Release Notes.pdf"
 
     # Store under a per-id folder using the human filename, so the download
     # served by GET carries the right name (the id keeps URLs opaque + unique).
