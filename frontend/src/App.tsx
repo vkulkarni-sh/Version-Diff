@@ -77,7 +77,7 @@ export default function App() {
   const configMissing = health && (!health.confluence_configured || !health.jira_configured)
 
   return (
-    <div className="max-w-4xl mx-auto px-4 py-8">
+    <div className="w-full px-6 py-8">
       <header className="mb-6">
         <h1 className="text-2xl font-bold text-slate-100 flex items-center gap-2">
           <GitCompareArrows className="w-6 h-6 text-amelia-400" /> Version Diff

@@ -30,7 +30,7 @@
   }
 
   .input {
-    @apply w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2.5 text-slate-100 placeholder-slate-400
+    @apply w-full bg-slate-950 border border-slate-700 rounded-lg px-4 py-2.5 text-slate-100 placeholder-slate-400
            focus:outline-none focus:border-amelia-400 focus:ring-1 focus:ring-amelia-500 transition;
   }
   .input::placeholder {
